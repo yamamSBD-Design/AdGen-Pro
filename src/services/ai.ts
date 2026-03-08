@@ -54,7 +54,7 @@ export const generateAdPrompt = async (description: string, url: string, hasImag
   }
 };
 
-export const generateImage = async (prompt: string, aspectRatio: string, imageSize: string, referenceImage?: string) => {
+export const generateImage = async (prompt: string, aspectRatio: string, imageSize: string, referenceImage?: string, model: string = 'gemini-3.1-flash-image-preview') => {
   const apiKey = getApiKey();
   if (!apiKey) throw new Error("API key is missing");
   
@@ -63,6 +63,7 @@ export const generateImage = async (prompt: string, aspectRatio: string, imageSi
   try {
     const parts: any[] = [{ text: prompt }];
     
+    // Only add reference image if the model supports it or if we want to try (Flash supports it best)
     if (referenceImage) {
       // Extract base64 data and mime type
       const match = referenceImage.match(/^data:(.+);base64,(.+)$/);
@@ -77,7 +78,7 @@ export const generateImage = async (prompt: string, aspectRatio: string, imageSi
     }
 
     const response = await ai.models.generateContent({
-      model: 'gemini-3.1-flash-image-preview',
+      model: model,
       contents: {
         parts
       },

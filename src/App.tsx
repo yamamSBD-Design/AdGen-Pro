@@ -1,11 +1,17 @@
 import { useState, useEffect, useRef } from 'react';
 import { ApiKeyPrompt } from './components/ApiKeyPrompt';
 import { generateAdPrompt, generateImage } from './services/ai';
-import { Loader2, Image as ImageIcon, Layout, Settings2, Download, ExternalLink, Upload, X } from 'lucide-react';
+import { Loader2, Image as ImageIcon, Layout, Settings2, Download, ExternalLink, Upload, X, Wand2, RefreshCw } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 
-const ASPECT_RATIOS = ['1:1', '2:3', '3:2', '3:4', '4:3', '9:16', '16:9', '21:9', '1:4', '4:1'];
+const ASPECT_RATIOS_FLASH = ['1:1', '2:3', '3:2', '3:4', '4:3', '9:16', '16:9', '21:9', '1:4', '4:1'];
+const ASPECT_RATIOS_PRO = ['1:1', '3:4', '4:3', '9:16', '16:9'];
 const IMAGE_SIZES = ['1K', '2K', '4K'];
+
+const MODELS = [
+  { id: 'gemini-3.1-flash-image-preview', name: 'Nano Banana 2 (Flash)', description: 'Fast, supports editing & more ratios' },
+  { id: 'gemini-3-pro-image-preview', name: 'Nano Banana Pro', description: 'High fidelity, best for new creations' },
+];
 
 export default function App() {
   const [hasKey, setHasKey] = useState(false);
@@ -14,7 +20,11 @@ export default function App() {
   const [uploadedImage, setUploadedImage] = useState<string | null>(null);
   const [selectedRatios, setSelectedRatios] = useState<string[]>(['16:9', '1:1', '9:16']);
   const [imageSize, setImageSize] = useState('1K');
-  const [isGenerating, setIsGenerating] = useState(false);
+  const [selectedModel, setSelectedModel] = useState(MODELS[0].id);
+  const [generatedPrompt, setGeneratedPrompt] = useState('');
+  const [negativePrompt, setNegativePrompt] = useState('');
+  const [isGeneratingPrompt, setIsGeneratingPrompt] = useState(false);
+  const [isGeneratingImages, setIsGeneratingImages] = useState(false);
   const [progress, setProgress] = useState('');
   const [results, setResults] = useState<{ ratio: string, url: string }[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -24,6 +34,14 @@ export default function App() {
     window.addEventListener('require-api-key', handleRequireKey);
     return () => window.removeEventListener('require-api-key', handleRequireKey);
   }, []);
+
+  // Filter ratios based on model
+  const availableRatios = selectedModel === 'gemini-3-pro-image-preview' ? ASPECT_RATIOS_PRO : ASPECT_RATIOS_FLASH;
+
+  useEffect(() => {
+    // Deselect invalid ratios when model changes
+    setSelectedRatios(prev => prev.filter(r => availableRatios.includes(r)));
+  }, [selectedModel]);
 
   const toggleRatio = (ratio: string) => {
     setSelectedRatios(prev =>
@@ -49,21 +67,37 @@ export default function App() {
     }
   };
 
-  const handleGenerate = async () => {
+  const handleGeneratePrompt = async () => {
     if (!description && !url && !uploadedImage) return;
+    setIsGeneratingPrompt(true);
+    try {
+      const prompt = await generateAdPrompt(description, url, !!uploadedImage);
+      setGeneratedPrompt(prompt || '');
+    } catch (e: any) {
+      console.error(e);
+      alert(`Error generating prompt: ${e.message}`);
+    } finally {
+      setIsGeneratingPrompt(false);
+    }
+  };
+
+  const handleGenerateImages = async () => {
+    if (!generatedPrompt) return;
     if (selectedRatios.length === 0) return;
 
-    setIsGenerating(true);
+    setIsGeneratingImages(true);
     setResults([]);
     try {
-      setProgress('Analyzing product and generating creative direction...');
-      const imagePrompt = await generateAdPrompt(description, url, !!uploadedImage);
+      const fullPrompt = negativePrompt ? `${generatedPrompt} --negative_prompt ${negativePrompt}` : generatedPrompt;
 
       const newResults = [];
       for (let i = 0; i < selectedRatios.length; i++) {
         const ratio = selectedRatios[i];
         setProgress(`Generating image ${i + 1} of ${selectedRatios.length} (${ratio})...`);
-        const imageUrl = await generateImage(imagePrompt || '', ratio, imageSize, uploadedImage || undefined);
+        // Only pass uploadedImage if model is Flash (Pro doesn't support it well for editing/reference in this context)
+        const refImage = (selectedModel === 'gemini-3.1-flash-image-preview') ? uploadedImage : undefined;
+        
+        const imageUrl = await generateImage(fullPrompt, ratio, imageSize, refImage || undefined, selectedModel);
         newResults.push({ ratio, url: imageUrl });
         setResults([...newResults]); // Update incrementally
       }
@@ -72,7 +106,7 @@ export default function App() {
       console.error(e);
       alert(`Error generating ads: ${e.message}`);
     } finally {
-      setIsGenerating(false);
+      setIsGeneratingImages(false);
       setProgress('');
     }
   };
@@ -82,7 +116,7 @@ export default function App() {
       {!hasKey && <ApiKeyPrompt onKeySelected={() => setHasKey(true)} />}
       
       {/* Sidebar */}
-      <div className="w-80 bg-white border-r border-gray-200 flex flex-col h-screen sticky top-0 overflow-y-auto shrink-0 shadow-sm z-10">
+      <div className="w-96 bg-white border-r border-gray-200 flex flex-col h-screen sticky top-0 overflow-y-auto shrink-0 shadow-sm z-10">
         <div className="p-6 border-b border-gray-200">
           <h1 className="text-xl font-semibold text-gray-900 flex items-center gap-2">
             <Layout className="w-5 h-5 text-indigo-600" />
@@ -95,7 +129,26 @@ export default function App() {
           {/* Input Form */}
           <div className="space-y-4">
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Product Image (Recommended)</label>
+              <label className="block text-sm font-medium text-gray-700 mb-1">Model</label>
+              <select
+                value={selectedModel}
+                onChange={e => setSelectedModel(e.target.value)}
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition-all text-sm bg-white"
+              >
+                {MODELS.map(model => (
+                  <option key={model.id} value={model.id}>{model.name}</option>
+                ))}
+              </select>
+              <p className="text-xs text-gray-500 mt-1">
+                {MODELS.find(m => m.id === selectedModel)?.description}
+              </p>
+            </div>
+
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-1">
+                Product Image
+                {selectedModel !== 'gemini-3.1-flash-image-preview' && <span className="text-xs font-normal text-amber-600 ml-2">(Ignored by Pro model)</span>}
+              </label>
               {uploadedImage ? (
                 <div className="relative rounded-lg border border-gray-200 overflow-hidden group">
                   <img src={uploadedImage} alt="Product" className="w-full h-40 object-cover" />
@@ -140,10 +193,44 @@ export default function App() {
                 value={description}
                 onChange={e => setDescription(e.target.value)}
                 placeholder="Describe the product, target audience, and desired vibe..."
-                rows={4}
+                rows={3}
                 className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition-all text-sm resize-none"
               />
             </div>
+            
+            <button
+              onClick={handleGeneratePrompt}
+              disabled={isGeneratingPrompt || (!url && !description && !uploadedImage)}
+              className="w-full bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-medium py-2 px-4 rounded-lg transition-colors flex items-center justify-center gap-2 text-sm border border-indigo-200"
+            >
+              {isGeneratingPrompt ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wand2 className="w-4 h-4" />}
+              Generate Creative Prompt
+            </button>
+
+            {generatedPrompt && (
+              <div className="animate-in fade-in slide-in-from-top-2 duration-300">
+                <label className="block text-sm font-medium text-gray-700 mb-1">Image Prompt</label>
+                <textarea
+                  value={generatedPrompt}
+                  onChange={e => setGeneratedPrompt(e.target.value)}
+                  rows={4}
+                  className="w-full px-3 py-2 border border-indigo-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition-all text-sm resize-none bg-indigo-50/30"
+                />
+              </div>
+            )}
+            
+            {generatedPrompt && (
+               <div className="animate-in fade-in slide-in-from-top-2 duration-300">
+                <label className="block text-sm font-medium text-gray-700 mb-1">Negative Prompt (Optional)</label>
+                <input
+                  type="text"
+                  value={negativePrompt}
+                  onChange={e => setNegativePrompt(e.target.value)}
+                  placeholder="text, blurry, watermark, low quality..."
+                  className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition-all text-sm"
+                />
+              </div>
+            )}
           </div>
 
           <div className="h-px bg-gray-200" />
@@ -171,7 +258,7 @@ export default function App() {
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-2">Aspect Ratios</label>
               <div className="grid grid-cols-2 gap-2">
-                {ASPECT_RATIOS.map(ratio => (
+                {availableRatios.map(ratio => (
                   <label key={ratio} className={`flex items-center justify-center px-3 py-2 rounded-lg border cursor-pointer transition-all text-sm ${selectedRatios.includes(ratio) ? 'bg-indigo-50 border-indigo-200 text-indigo-700 font-medium' : 'bg-white border-gray-200 text-gray-600 hover:bg-gray-50'}`}>
                     <input
                       type="checkbox"
@@ -189,11 +276,11 @@ export default function App() {
 
         <div className="p-6 border-t border-gray-200 bg-gray-50">
           <button
-            onClick={handleGenerate}
-            disabled={isGenerating || (!url && !description && !uploadedImage) || selectedRatios.length === 0}
+            onClick={handleGenerateImages}
+            disabled={isGeneratingImages || !generatedPrompt || selectedRatios.length === 0}
             className="w-full bg-indigo-600 hover:bg-indigo-700 disabled:bg-indigo-300 disabled:cursor-not-allowed text-white font-medium py-2.5 px-4 rounded-xl transition-colors flex items-center justify-center gap-2 shadow-sm"
           >
-            {isGenerating ? (
+            {isGeneratingImages ? (
               <>
                 <Loader2 className="w-4 h-4 animate-spin" />
                 Generating...
@@ -211,7 +298,7 @@ export default function App() {
       {/* Main Content */}
       <div className="flex-1 overflow-y-auto p-8 bg-gray-50/50">
         <div className="max-w-6xl mx-auto">
-          {isGenerating && progress && (
+          {isGeneratingImages && progress && (
             <div className="mb-8 p-4 bg-indigo-50 text-indigo-700 rounded-xl border border-indigo-100 flex items-center gap-3 shadow-sm">
               <Loader2 className="w-5 h-5 animate-spin" />
               <span className="font-medium">{progress}</span>
@@ -250,13 +337,13 @@ export default function App() {
                 ))}
               </AnimatePresence>
             </div>
-          ) : !isGenerating && (
+          ) : !isGeneratingImages && (
             <div className="h-full flex flex-col items-center justify-center text-center text-gray-500 mt-32">
               <div className="w-16 h-16 bg-gray-100 rounded-2xl flex items-center justify-center mb-4 shadow-sm">
                 <ImageIcon className="w-8 h-8 text-gray-400" />
               </div>
               <h2 className="text-xl font-medium text-gray-900 mb-2">No banners generated yet</h2>
-              <p className="max-w-md">Enter a product description and URL, select your desired sizes, and click generate to create high-quality banner ads.</p>
+              <p className="max-w-md">Enter a product description and URL, generate a creative prompt, and create high-quality banner ads.</p>
             </div>
           )}
         </div>
